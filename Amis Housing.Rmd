@@ -1,0 +1,509 @@
+---
+title: "Amis Housing"
+author: "Nisy Adjei Acheampong"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+# Ames_Housing_Model.R
+
+### Complete pipeline for predicting SalePrice on the Ames (Iowa) dataset
+
+### Steps: Data cleaning, feature engineering and transformation, visualization (ggplot2), modeling (lm, LASSO, Random Forest), evaluation
+
+# -------------------------
+
+# Table of Contents
+
+### 1. Setup and Data Load
+
+### 2. Data Cleaning and Preparation
+
+### - NA handling
+
+### - Remove low-variance / constant columns
+
+### - Outlier detection and removal (GrLivArea vs SalePrice)
+
+### 3. Feature Engineering and Transformation
+
+### - Log transform SalePrice
+
+### - TotalSF creation
+
+### - Ordinal encodings
+
+### - Calculate HouseAge
+
+### 4. Visualization and Exploration (ggplot2)
+
+### - Correlations (top 15)
+
+### - OverallQual vs SalePrice boxplot
+
+### - Neighborhood vs SalePrice boxplot
+
+### - SalePrice vs TotalSF scatter
+
+### - Two additional visualizations
+
+### 5. Modeling and Prediction
+
+### - Train/test split
+
+### - Baseline multiple linear regression
+
+### - LASSO (glmnet) with cross-validation
+
+### - Random Forest
+
+### 6. Model evaluation and interpretation
+
+### 7. Save models and results
+
+```{r, include=FALSE}
+library(tidyverse)
+library(ggplot2)
+library(dplyr)
+```
+
+# Setup and Data Load
+
+```{r, echo=FALSE}
+ames= read.csv("C:/Users/empre/OneDrive/Desktop/R files/Amis Housing/train.csv")
+str(ames)
+summary(ames)
+```
+
+# Data Cleaning and Preparation
+
+## NA handling
+
+```{r, echo=FALSE}
+#ames[!is.na(ames$Alley),]
+cols_none = c("PoolQC", "MiscFeature", "Alley", "Fence", "FireplaceQu", 
+               "GarageType", "GarageFinish", "GarageQual", "GarageCond",
+               "BsmtQual", "BsmtCond", "BsmtExposure", "BsmtFinType1", "BsmtFinType2")
+
+ames[cols_none] =lapply(ames[cols_none], function(x) replace(x, is.na(x), "None"))
+
+
+cols_zero = c("GarageYrBlt", "GarageCars", "GarageArea", 
+               "BsmtFinSF1", "BsmtFinSF2", "BsmtUnfSF", "TotalBsmtSF", 
+               "BsmtFullBath", "BsmtHalfBath", "MasVnrArea")
+
+ames[cols_zero] = lapply(ames[cols_zero], function(x) replace(x, is.na(x), 0))
+
+
+ames$Electrical[is.na(ames$Electrical)] = 
+  names(sort(table(ames$Electrical), decreasing = TRUE))[1]
+
+ames$LotFrontage[is.na(ames$LotFrontage)] =
+  median(ames$LotFrontage, na.rm = TRUE)
+
+```
+
+## Remove low-variance / constant columns
+
+```{r, echo=FALSE}
+
+low_var = sapply(ames, function(x) length(unique(x)))
+
+
+low_var_cols = names(low_var[low_var <= 2])
+low_var_cols
+
+
+ames = ames %>% select(-Utilities,-Street, -CentralAir)
+
+constant_cols = sapply(ames, function(x) length(unique(x)))
+
+# Get their names
+constant_col_names = names(constant_cols[constant_cols == 1])
+
+# Display them
+constant_col_names
+```
+
+## Outlier detection and removal (GrLivArea vs SalePrice)
+
+```{r, echo=FALSE}
+ggplot(ames, aes(x = GrLivArea, y = SalePrice)) +
+  geom_point(color = "blue", alpha = 0.6) +
+  geom_smooth(method = "lm", se = FALSE, color = "red") +
+  theme_minimal() +
+  labs(title = "GrLivArea vs SalePrice", x = "Above Ground Living Area", y = "Sale Price")
+
+```
+
+```{r, echo=FALSE}
+outliers = ames %>% 
+  filter(GrLivArea > 4000 & SalePrice < 300000)
+
+outliers
+
+ames_clean = ames %>% 
+  filter(!(GrLivArea > 4000 & SalePrice < 300000))
+
+sum(is.na(ames_clean))
+dim(ames_clean)
+```
+
+# Feature Engineering and Transformation
+
+## Log transform SalePrice
+
+```{r, echo=FALSE}
+# Check original distribution
+ggplot(ames_clean, aes(x = SalePrice)) +
+  geom_histogram(bins = 50, fill = "steelblue", color = "white") +
+  theme_minimal() +
+  labs(title = "Original SalePrice Distribution")
+```
+
+```{r, echo=FALSE}
+# Apply log transformation
+ames_clean$LogSalePrice = log(ames_clean$SalePrice)
+
+# Check transformed distribution
+ggplot(ames_clean, aes(x = LogSalePrice)) +
+  geom_histogram(bins = 50, fill = "seagreen", color = "white") +
+  theme_minimal() +
+  labs(title = "Log-Transformed SalePrice Distribution")
+
+```
+
+## TotalSF creation
+
+```{r, echo=FALSE}
+ames_clean <- ames_clean %>%
+  mutate(TotalSF = TotalBsmtSF + X1stFlrSF + X2ndFlrSF)
+
+```
+
+## Ordinal encodings
+
+```{r, echo=FALSE}
+# Define quality mapping
+qual_mapping <- list("None"=0, "Po"=1, "Fa"=2, "TA"=3, "Gd"=4, "Ex"=5)
+
+
+ames_clean <- ames_clean %>%
+  mutate(
+    ExterQual   = as.numeric(recode(ExterQual, !!!qual_mapping)),
+    ExterCond   = as.numeric(recode(ExterCond, !!!qual_mapping)),
+    BsmtQual    = as.numeric(recode(BsmtQual, !!!qual_mapping)),
+    BsmtCond    = as.numeric(recode(BsmtCond, !!!qual_mapping)),
+    HeatingQC   = as.numeric(recode(HeatingQC, !!!qual_mapping)),
+    KitchenQual = as.numeric(recode(KitchenQual, !!!qual_mapping)),
+    FireplaceQu = as.numeric(recode(FireplaceQu, !!!qual_mapping)),
+    PoolQC      = as.numeric(recode(PoolQC, !!!qual_mapping))
+  )
+
+# Garage Finish mapping
+garage_mapping = c("None"=0, "Unf"=1, "RFn"=2, "Fin"=3)
+ames_clean$GarageFinish = as.numeric(recode(ames_clean$GarageFinish, !!!garage_mapping))
+
+# Basement Exposure mapping
+exposure_mapping = c("None"=0, "No"=1, "Mn"=2, "Av"=3, "Gd"=4)
+ames_clean$BsmtExposure = as.numeric(recode(ames_clean$BsmtExposure, !!!exposure_mapping))
+
+```
+
+## Calculate HouseAge
+
+```{r, echo=FALSE}
+ames_clean <- ames_clean %>%
+  mutate(
+    HouseAge = YrSold - YearBuilt,
+    RemodAge = YrSold - YearRemodAdd 
+  )
+
+```
+
+```{r, echo=FALSE}
+glimpse(ames_clean[, c("SalePrice", "LogSalePrice", "TotalSF", "HouseAge", "RemodAge")])
+summary(ames_clean$LogSalePrice)
+
+str(ames_clean)
+summary(ames_clean)
+```
+
+# Visualization and Exploration (ggplot2)
+
+## Correlations (top 15)
+
+```{r, echo=FALSE}
+# Select only numeric columns
+numeric_vars = ames_clean %>% select(where(is.numeric))
+
+# Compute correlations with SalePrice
+corr_values = numeric_vars %>%
+  select(-LogSalePrice) %>% # avoid redundancy
+  summarise(across(everything(), ~cor(., ames_clean$SalePrice, use = "complete.obs"))) %>%
+  pivot_longer(everything(), names_to = "Variable", values_to = "Correlation") %>%
+  arrange(desc(abs(Correlation))) %>%
+  head(15)
+
+# Bar plot of top 15 correlated features
+ggplot(corr_values, aes(x = reorder(Variable, Correlation), y = Correlation, fill = Correlation)) +
+  geom_bar(stat = "identity") +
+  coord_flip() +
+  theme_minimal() +
+  labs(title = "Top 15 Features Most Correlated with SalePrice", x = "Variable", y = "Correlation") +
+  scale_fill_gradient2(low = "red", high = "blue", mid = "white", midpoint = 0)
+
+```
+
+## OverallQual vs SalePrice boxplot
+
+```{r, echo=FALSE}
+ggplot(ames_clean, aes(x = factor(OverallQual), y = SalePrice, fill = factor(OverallQual))) +
+  geom_boxplot() +
+  theme_minimal() +
+  labs(title = "Sale Price by Overall Quality", x = "Overall Quality", y = "Sale Price") +
+  theme(legend.position = "none")
+
+```
+
+## Neighborhood vs SalePrice Boxplot
+
+```{r, echo=FALSE}
+ggplot(ames_clean, aes(x = reorder(Neighborhood, SalePrice, median), y = SalePrice, fill = Neighborhood)) +
+  geom_boxplot(show.legend = FALSE) +
+  coord_flip() +
+  theme_minimal() +
+  labs(title = "Sale Price Distribution by Neighborhood", x = "Neighborhood", y = "Sale Price")
+
+```
+
+## SalePrice vs TotalSF Scatter
+
+```{r, echo=FALSE}
+ggplot(ames_clean, aes(x = TotalSF, y = SalePrice, color = factor(OverallQual))) +
+  geom_point(alpha = 0.7) +
+  theme_minimal() +
+  labs(title = "Size–Price Relationship Colored by Overall Quality", 
+       x = "Total Surface Area (sq ft)", 
+       y = "Sale Price", 
+       color = "Overall Quality") +
+  geom_smooth(method = "lm", se = FALSE, color = "black")
+
+```
+
+## Two additional visualizations
+
+```{r, echo=FALSE}
+ggplot(ames_clean, aes(x = YearBuilt, y = SalePrice)) +
+  geom_point(alpha = 0.6, color = "royalblue") +
+  geom_smooth(method = "loess", color = "black") +
+  theme_minimal() +
+  labs(title = "Sale Price by Year Built", x = "Year Built", y = "Sale Price")
+
+```
+
+```{r, echo=FALSE}
+ggplot(ames_clean, aes(x = HouseAge)) +
+  geom_histogram(bins = 40, fill = "orange", color = "white") +
+  theme_minimal() +
+  labs(title = "Distribution of House Age", x = "House Age (Years)", y = "Count")
+
+```
+
+```{r, echo=FALSE}
+ggplot(ames_clean, aes(x = HouseAge, y = SalePrice)) +
+  geom_point(alpha = 0.6, color = "darkgreen") +
+  geom_smooth(method = "lm", color = "black") +
+  theme_minimal() +
+  labs(title = "House Age vs Sale Price", x = "House Age (Years)", y = "Sale Price")
+
+
+```
+
+# Modeling and Prediction
+
+```{r, include=FALSE}
+library(tidyverse)
+library(caret)         # splitting, metrics helper
+library(glmnet)        # lasso
+library(randomForest)  # random forest
+library(Metrics)       # rmse, mae 
+set.seed(42)
+```
+
+```{r, echo=FALSE}
+corrs = numeric_vars %>%
+  summarise(across(everything(), ~ cor(., ames_clean$SalePrice, use = "complete.obs"))) %>%
+  pivot_longer(everything(), names_to = "var", values_to = "corr") %>%
+  mutate(abs_corr = abs(corr)) %>%
+  arrange(desc(abs_corr))
+```
+
+```{r, echo=FALSE}
+top15_vars = corrs$var[1:15] %>% setdiff("SalePrice") 
+top15_vars
+```
+
+```{r, echo=FALSE}
+keep_vars = unique(c(top15_vars, "TotalSF", "HouseAge", "OverallQual", "Neighborhood"))
+keep_vars = keep_vars[keep_vars %in% names(ames_clean)]
+df = ames_clean %>% select(all_of(keep_vars), SalePrice, LogSalePrice)
+
+mm = model.matrix(LogSalePrice ~ . - SalePrice - 1, data = df)
+```
+
+## Train/test split
+
+```{r, echo=FALSE}
+train_idx = createDataPartition(df$LogSalePrice, p = 0.8, list = FALSE)
+x_train_mm = mm[train_idx, ]
+x_test_mm  = mm[-train_idx, ]
+y_train = df$LogSalePrice[train_idx]
+y_test  = df$LogSalePrice[-train_idx]
+```
+
+```{r, echo=FALSE}
+train_df = df[train_idx, ] %>% select(-LogSalePrice)
+test_df  = df[-train_idx, ]  %>% select(-LogSalePrice)
+```
+
+## Baseline multiple linear regression
+
+```{r, echo=FALSE}
+lm_formula <- as.formula(paste("LogSalePrice ~", paste(colnames(mm), collapse = " + ")))
+
+train_lm_df <- as.data.frame(x_train_mm) %>% mutate(LogSalePrice = y_train)
+test_lm_df  <- as.data.frame(x_test_mm)  %>% mutate(LogSalePrice = y_test)
+
+lm_fit <- lm(LogSalePrice ~ ., data = train_lm_df)
+
+pred_lm_log <- predict(lm_fit, newdata = test_lm_df)
+
+
+pred_lm   <- exp(pred_lm_log)
+y_test_orig <- exp(y_test) 
+```
+
+```{r, echo=FALSE}
+eval_preds <- function(y_true, y_pred){
+  rmse_val <- sqrt(mean((y_true - y_pred)^2))
+  mae_val  <- mean(abs(y_true - y_pred))
+  mape_val <- mean(abs((y_true - y_pred)/y_true)) * 100
+  r2_val   <- cor(y_true, y_pred)^2
+  tibble(RMSE = rmse_val, MAE = mae_val, MAPE = mape_val, R2 = r2_val)
+}
+
+metrics_lm <- eval_preds(y_test_orig, pred_lm)
+metrics_lm
+
+```
+
+## LASSO (glmnet) with cross-validation
+
+```{r, echo=FALSE}
+cv_lasso <- cv.glmnet(x_train_mm, y_train, alpha = 1, nfolds = 10, standardize = TRUE)
+
+# Best lambda
+lambda_min <- cv_lasso$lambda.min
+lambda_1se  <- cv_lasso$lambda.1se
+
+# Fit model at lambda.min
+lasso_fit <- glmnet(x_train_mm, y_train, alpha = 1, lambda = lambda_min, standardize = TRUE)
+
+# Predict (log scale)
+pred_lasso_log <- predict(lasso_fit, newx = x_test_mm, s = lambda_min)
+pred_lasso <- exp(as.numeric(pred_lasso_log))
+
+metrics_lasso <- eval_preds(y_test_orig, pred_lasso)
+metrics_lasso
+```
+
+```{r, echo=FALSE}
+# Extract non-zero coefficients (selected features)
+coef_lasso <- coef(lasso_fit)
+lasso_coefs <- as.matrix(coef_lasso)
+# Convert to tidy tibble
+lasso_tidy <- tibble(
+  feature = rownames(lasso_coefs),
+  coefficient = as.numeric(lasso_coefs)
+) %>% arrange(desc(abs(coefficient))) %>% filter(feature != "(Intercept)")
+lasso_tidy %>% filter(coefficient != 0) %>% head(30)
+```
+
+## Random Forest
+
+```{r, echo=FALSE}
+rf_train_df <- as.data.frame(x_train_mm) %>% mutate(LogSalePrice = y_train)
+rf_test_df  <- as.data.frame(x_test_mm)  %>% mutate(LogSalePrice = y_test)
+
+# Fit random forest (predicting LogSalePrice)
+rf_fit <- randomForest(LogSalePrice ~ ., data = rf_train_df, ntree = 500, importance = TRUE, nodesize = 5)
+
+# Predict (log scale)
+pred_rf_log <- predict(rf_fit, newdata = rf_test_df)
+pred_rf <- exp(pred_rf_log)
+
+metrics_rf <- eval_preds(y_test_orig, pred_rf)
+metrics_rf
+```
+
+```{r, echo=FALSE}
+rf_imp <- importance(rf_fit, type = 1) # %IncMSE = type = 1 (or meanDecreaseGini = type = 2)
+rf_imp_df <- as.data.frame(rf_imp) %>%
+  rownames_to_column(var = "feature") %>%
+  rename(IncMSE = `%IncMSE`) %>%
+  arrange(desc(IncMSE))
+rf_imp_df %>% head(20)
+```
+
+```{r, echo=FALSE}
+library(ggplot2)
+top_rf_imp <- rf_imp_df %>% slice_max(order_by = IncMSE, n = 15)
+ggplot(top_rf_imp, aes(x = reorder(feature, IncMSE), y = IncMSE)) +
+  geom_col() + coord_flip() + labs(title = "Top 15 Random Forest Feature Importances (%IncMSE)", x = "", y = "%IncMSE") +
+  theme_minimal()
+```
+
+# Model evaluation and interpretation
+
+```{r, echo=FALSE}
+results <- bind_rows(
+  lm = metrics_lm,
+  lasso = metrics_lasso,
+  rf = metrics_rf,
+  .id = "model"
+)
+print(results)
+```
+
+```{r, echo=FALSE}
+selected_by_lasso <- lasso_tidy %>% filter(coefficient != 0) %>% arrange(desc(abs(coefficient)))
+selected_by_lasso %>% head(30)
+
+# Linear model: top absolute coefficients
+lm_coefs <- broom::tidy(lm_fit) %>% arrange(desc(abs(estimate))) %>% filter(term != "(Intercept)")
+lm_coefs %>% head(20)
+```
+
+```{r, echo=FALSE}
+top_feat <- rf_imp_df$feature[1]
+# create scatter of top_feat vs SalePrice (original scale)
+
+# top_feat likely like TotalSF or OverallQual
+if(top_feat %in% colnames(x_test_mm)){
+  top_feat_vals <- x_test_mm[, top_feat]
+  df_vis <- tibble(feat = top_feat_vals, SalePrice = y_test_orig)
+  ggplot(df_vis, aes(x = feat, y = SalePrice)) +
+    geom_point(alpha = 0.6) + geom_smooth(method = "loess") +
+    labs(title = paste("Relationship between", top_feat, "and SalePrice (test set)")) +
+    theme_minimal()
+}
+```
+
+# Save models and results
+
+```{r, echo=FALSE}
+# saveRDS(lm_fit, "lm_fit.rds")
+# saveRDS(lasso_fit, "lasso_fit.rds")
+# saveRDS(rf_fit, "rf_fit.rds")
+```
